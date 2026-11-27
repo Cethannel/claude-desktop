@@ -32,10 +32,18 @@
   nspr,
   nss,
   pango,
+  pipewire,
   systemdLibs,
   vulkan-loader,
   xdg-utils,
-  xorg,
+  libx11,
+  libxcb,
+  libxcomposite,
+  libxcursor,
+  libxdamage,
+  libxext,
+  libxfixes,
+  libxrandr,
 
   qemu,
   # Cowork runs agents inside a small VM. The app shells out to `qemu-system-*`
@@ -44,6 +52,16 @@
   withCowork ? true,
 }:
 
+let
+  # That VM is headless — it talks over a virtio console and vsock — so qemu's
+  # default SDL/GTK/spice/audio backends would drag GTK4, SDL and gstreamer in
+  # for nothing (~2 GB of closure). hostCpuOnly drops the foreign-architecture
+  # emulators, leaving just the qemu-system-* the helper actually looks for.
+  coworkQemu = qemu.override {
+    minimal = true;
+    hostCpuOnly = true;
+  };
+in
 stdenv.mkDerivation (finalAttrs: {
   pname = "claude-desktop";
   inherit (source) version;
@@ -78,14 +96,15 @@ stdenv.mkDerivation (finalAttrs: {
     nspr
     nss
     pango
+    pipewire # libpipewire-0.3, linked by claude-native-binding.node
     systemdLibs # libudev
-    xorg.libX11
-    xorg.libXcomposite
-    xorg.libXdamage
-    xorg.libXext
-    xorg.libXfixes
-    xorg.libXrandr
-    xorg.libxcb
+    libx11
+    libxcomposite
+    libxdamage
+    libxext
+    libxfixes
+    libxrandr
+    libxcb
   ];
 
   # Libraries Chromium/Electron dlopen()s at runtime rather than linking, so
@@ -97,7 +116,7 @@ stdenv.mkDerivation (finalAttrs: {
     libpulseaudio
     libsecret
     vulkan-loader
-    xorg.libXcursor
+    libxcursor
   ];
 
   dontConfigure = true;
@@ -109,7 +128,7 @@ stdenv.mkDerivation (finalAttrs: {
 
   unpackPhase = ''
     runHook preUnpack
-    dpkg-deb -x "$src" .
+    dpkg-deb --fsys-tarfile "$src" | tar -x --no-same-owner --no-same-permissions
     runHook postUnpack
   '';
 
@@ -129,7 +148,7 @@ stdenv.mkDerivation (finalAttrs: {
 
     makeWrapper "$out/lib/claude-desktop/claude-desktop" "$out/bin/claude-desktop" \
       "''${gappsWrapperArgs[@]}" \
-      --prefix PATH : "${lib.makeBinPath ([ xdg-utils ] ++ lib.optional withCowork qemu)}"
+      --prefix PATH : "${lib.makeBinPath ([ xdg-utils ] ++ lib.optional withCowork coworkQemu)}"
 
     runHook postInstall
   '';
