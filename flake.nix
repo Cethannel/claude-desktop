@@ -44,6 +44,58 @@
         };
       nixosModules.default = self.nixosModules.claude-desktop;
 
+      # Home-manager equivalent, for users who manage their packages per-user:
+      #
+      #   imports = [ inputs.claude-desktop.homeManagerModules.default ];
+      #   programs.claude-desktop.enable = true;
+      #
+      # Note that programs.nix-ld is a NixOS option, so on NixOS this module
+      # cannot turn it on for you: enable it in your system configuration (or
+      # import nixosModules.default there instead). The module warns when it
+      # can see the system config and nix-ld is off. On non-NixOS distributions
+      # the system's own /lib64/ld-linux-x86-64.so.2 does the job and nothing
+      # extra is needed.
+      homeManagerModules.claude-desktop =
+        {
+          config,
+          lib,
+          osConfig ? { },
+          ...
+        }:
+        let
+          cfg = config.programs.claude-desktop;
+        in
+        {
+          options.programs.claude-desktop = {
+            enable = lib.mkEnableOption "Claude Desktop";
+
+            package = lib.mkOption {
+              type = lib.types.package;
+              default = self.packages.${system}.claude-desktop;
+              defaultText = lib.literalExpression "claude-desktop.packages.\${system}.claude-desktop";
+              description = "The claude-desktop package to install.";
+            };
+          };
+
+          config = lib.mkIf cfg.enable {
+            home.packages = [ cfg.package ];
+
+            # `or true` keeps standalone home-manager quiet: there osConfig is
+            # empty, so we cannot tell whether nix-ld is needed at all.
+            warnings = lib.optional (!(osConfig.programs.nix-ld.enable or true)) ''
+              programs.claude-desktop is enabled but programs.nix-ld.enable is not set in
+              your NixOS configuration. Claude Desktop downloads the Claude Code CLI at
+              runtime and that binary needs /lib64/ld-linux-x86-64.so.2, which only a
+              system-level option can provide. Without it, Claude Code fails with exit
+              code 127.
+            '';
+          };
+        };
+      homeManagerModules.default = self.homeManagerModules.claude-desktop;
+
+      # `homeModules` is the name home-manager looks for nowadays; keep both.
+      homeModules = self.homeManagerModules;
+
       # `nix run .#update` refreshes sources.json to the latest release.
       apps.${system}.update = {
         type = "app";
