@@ -4,6 +4,9 @@
   source,
   fetchurl,
   dpkg,
+  glibc,
+  openssl,
+  zlib,
   autoPatchelfHook,
   makeWrapper,
   wrapGAppsHook3,
@@ -45,28 +48,46 @@
   libxfixes,
   libxrandr,
 
-  qemu,
   # Cowork runs agents inside a small VM. The app shells out to `qemu-system-*`
   # from PATH; without it that feature is simply unavailable (the rest of the
-  # app works fine). Set to false to keep qemu out of the closure.
+  # app works fine). Set withCowork to false to keep qemu out of the closure.
+  #
+  # qemu_kvm is qemu with hostCpuOnly, which drops the foreign-architecture
+  # emulators and leaves the qemu-system-* the helper actually looks for. Going
+  # further with `minimal = true` is tempting for closure size, but it both
+  # fails to build (its test suite still expects the gnutls bits it disables)
+  # and drops enableBlobs, i.e. the firmware ROMs the VM needs to boot a kernel
+  # directly. qemu_kvm is also prebuilt in the binary cache.
+  qemu_kvm,
   withCowork ? true,
 }:
 
 let
-  # That VM is headless — it talks over a virtio console and vsock — so qemu's
-  # default SDL/GTK/spice/audio backends would drag GTK4, SDL and gstreamer in
-  # for nothing (~2 GB of closure). hostCpuOnly drops the foreign-architecture
-  # emulators, leaving just the qemu-system-* the helper actually looks for.
-  coworkQemu = qemu.override {
-    minimal = true;
-    hostCpuOnly = true;
-  };
+  # Claude Code is not part of the .deb: the app downloads the CLI at runtime
+  # into ~/.config/Claude/claude-code/<version>/<hash>/claude. That binary is
+  # built for generic Linux â ELF interpreter /lib64/ld-linux-x86-64.so.2,
+  # nothing but glibc in DT_NEEDED â and the app hashes it after download, so
+  # this derivation can neither patchelf it nor point the app at a store copy.
+  # It therefore needs the system to provide that interpreter, which on NixOS
+  # means programs.nix-ld.enable = true (nixosModules.default in this flake
+  # turns it on). Without it the CLI dies with "Could not start dynamically
+  # linked executable" from stub-ld and the app reports exit code 127.
+  #
+  # nix-ld reads these two variables, so setting them here means the CLI works
+  # off nix-ld.enable alone, with no programs.nix-ld.libraries to maintain.
+  # They are inert when nix-ld is not installed.
+  nixLdLibraryPath = lib.makeLibraryPath [
+    glibc
+    (lib.getLib stdenv.cc.cc) # libstdc++, for the node/bun-based helpers
+    openssl
+    zlib
+  ];
 in
-stdenv.mkDerivation (finalAttrs: {
+stdenv.mkDerivation {
   pname = "claude-desktop";
   inherit (source) version;
 
-  src = fetchurl { inherit (source) url hash; };
+  src = fetchurl { inherit (source) url sha256; };
 
   nativeBuildInputs = [
     dpkg
@@ -148,7 +169,9 @@ stdenv.mkDerivation (finalAttrs: {
 
     makeWrapper "$out/lib/claude-desktop/claude-desktop" "$out/bin/claude-desktop" \
       "''${gappsWrapperArgs[@]}" \
-      --prefix PATH : "${lib.makeBinPath ([ xdg-utils ] ++ lib.optional withCowork coworkQemu)}"
+      --prefix PATH : "${lib.makeBinPath ([ xdg-utils ] ++ lib.optional withCowork qemu_kvm)}" \
+      --set-default NIX_LD "${stdenv.cc.bintools.dynamicLinker}" \
+      --prefix NIX_LD_LIBRARY_PATH : "${nixLdLibraryPath}"
 
     runHook postInstall
   '';
@@ -167,4 +190,4 @@ stdenv.mkDerivation (finalAttrs: {
       "aarch64-linux"
     ];
   };
-})
+}
